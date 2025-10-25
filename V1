@@ -1,0 +1,212 @@
+## Import de toutes les fonctions et librairie utile au bon fonctionnement du script#
+
+
+import numpy as np
+import matplotlib.pyplot as plt
+import csv
+from pathlib import Path
+from scipy.special import logsumexp
+
+# Constantes physiques nécessaires à la conversion
+h = 6.62607015e-34  # constante de Planck (J·s)
+c = 2.99792458e8   # vitesse de la lumière (cm/s)
+k = 1.3806504e-23    # constante de Boltzmann (K-1)
+T = 298.15          # température (K), typiquement 25 °C
+working_directory="Test_broadening - Copy/"
+fichier_orca = '2_trimer_conformer1_r2scan3c_OptFreqRamanTightOpt.ott' #Fichier à lire
+laser = 532                                                               #longueur d'onde du laser en cm-1
+couleur = 'purple'                                                        #Couleur du spectre
+lambda_ = 1                                                           #largeur a mi-hauteur
+type_elargissement = 'lorentzien'                                           #type d'elargissement
+Titre = 'Broadening '+ type_elargissement 
+(mini, maxi) = (400, 2000)#intervalle du spectre en cm-1
+write = True
+
+import os
+os.chdir(working_directory)
+
+print(os.getcwd())     # Affiche le dossier courant
+print(os.listdir())    # Liste les fichiers dans ce dossier
+
+def lire_ott(filename):
+    """
+    Lit les données du spectre Raman dans un fichier .ott
+    Cherche la section 'RAMAN SPECTRUM' dans le fichier, puis extrait
+    les fréquences (cm^-1) et les activités Raman correspondantes.
+    
+    Args:
+        filename (str): chemin vers le fichier .ott
+    
+    Returns:
+        freqs (list of float): liste des fréquences vibratoires
+        intensities (list of float): liste des activités Raman
+    """
+    freqs = []          # Liste pour stocker les fréquences extraites
+    activities = []    # Liste pour stocker les activités Raman extraites
+    inside_raman_section = False  # Booléen indiquant si on est dans la section RAMAN
+    
+    with open(filename, 'r') as f:     # Ouvre le fichier en lecture
+        for line in f:
+            line = line.strip()        # Supprime les espaces et retours chariot en début/fin
+            
+            # Détecte le début de la section RAMAN grâce à la ligne "--------------" puis "RAMAN SPECTRUM"
+            if line.startswith('--------------'):
+                next_line = f.readline().strip()  # Lit la ligne suivante
+                if next_line == 'RAMAN SPECTRUM':
+                    third_line = f.readline().strip()  # Lit la ligne suivante
+                    if third_line.startswith('--------------'):
+                        # On saute les trois lignes d'en-tête suivantes (colonnes)
+                        f.readline()
+                        f.readline()
+                        f.readline()
+                        inside_raman_section = True
+                        continue   # Passe à la ligne suivante du fichier
+            
+            # Si on est dans la section RAMAN, on tente de lire les données
+            if inside_raman_section:
+                if not line or line.startswith('----'):
+                    # Ligne vide ou ligne de séparation : fin de la section RAMAN
+                    break
+                
+                parts = line.split()  # Sépare la ligne en mots
+                
+                # Vérifie qu'on a au moins 4 colonnes (mode, freq, activité, dépolarisation)
+                if len(parts) >= 4:
+                    try:
+                        # Conversion des colonnes importantes en float
+                        freq = float(parts[1])       # Fréquence en cm^-1
+                        activity = float(parts[2])   # Activité Raman
+                        
+                        freqs.append(freq)           # Ajoute à la liste des fréquences
+                        activities.append(activity) # Ajoute à la liste des intensités
+                    except ValueError:
+                        # En cas d'erreur de conversion, on quitte la lecture
+                        break
+                else:
+                    # Si la ligne n'a pas assez de colonnes, on quitte la lecture
+                    break
+    
+    return freqs, activities
+
+import numpy as np
+def log_zeta(energies):
+    energies = np.array(energies)
+    log_zeta = logsumexp(-energies/(k*T))
+    return (log_zeta)
+
+import os
+from pathlib import Path
+
+def lire_energie_folder(folder_confo): #path to folder (str)
+    energies = []
+    folder = Path(folder_confo)
+    files = os.listdir(folder_confo)
+    for file in files : 
+        fichier = Path(file)
+        with open(folder / fichier, 'r') as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith('FINAL SINGLE POINT ENERGY'):
+                    parts = line.split()
+                    f.readline()
+                    f.readline()
+                    verif = f.readline()
+                    if '*** OPTIMIZATION RUN DONE ***' in verif :
+                        energies.append(parts[4])
+                        break
+    for i in range(len(energies)):
+       energies[i] = float(energies[i])
+    return (energies)
+
+def convertir_activite_en_intensite(freqs, activites):
+
+    intensites = []
+    nu_0 = 1e7 / laser
+
+    for nu_i, S_i in zip(freqs, activites):
+        num = ((2 * np.pi)**4) * (nu_0 - nu_i)**4 * h
+        denom = 45 * 8 * (np.pi**2) * c * nu_i * (1 - np.exp(-h * c * nu_i / (k * T)))
+        if denom != 0:
+            R_i = (num / denom) * S_i
+        else:
+            R_i = 0  # ou np.nan, ou autre valeur par défaut
+        intensites.append(R_i)
+
+    return (intensites)
+def normalisation (intensities,a,b):
+    maxi = np.max(intensities)
+    mini = np.min(intensities)
+    intens_norm = []
+    for y in intensities :
+        if maxi == mini:
+            value = np.full_like(y, a)  # ou a moyenne / valeur unique
+        else:
+            value = a + ((y - mini) * (b - a)) / (maxi - mini)
+        intens_norm.append(value)
+    return (intens_norm)
+
+def lorentzienne(nu, nu0, I0, lambda_):
+    """ Profil d’élargissement Lorentzien. """
+    return I0 / (1 + ((nu - nu0) / lambda_) ** 2)
+
+def gaussienne(nu, nu0, I0, lambda_):
+    """ Profil d’élargissement Gaussien. """
+    return I0 * np.exp(-np.log(2) * ((nu - nu0) / lambda_) ** 2)
+    
+# Test visuel de la forme d'une gaussienne
+test_x = np.linspace(1400, 1600, 1000)
+test_y = gaussienne(test_x, 1500, 1.0, lambda_)
+plt.plot(test_x, test_y)
+plt.title(f"Gaussienne (lambda = {lambda_})")
+plt.xlabel("Fréquence (cm⁻¹)")
+plt.ylabel("Intensité")
+plt.grid()
+plt.show()
+
+def tracer_spectre(fichier_ott, titre, couleur, lambda_, type_elargissement, write):
+    """
+    Trace un spectre Raman élargi et l’exporte au format CSV si demandé.
+
+    Paramètres :
+        titre : str — titre du graphe
+        couleur : str — couleur de la courbe
+        lambda_ : float — largeur à mi-hauteur (en cm^-1)
+        type_elargissement : str — 'gaussien' ou 'lorentzien'
+        export_csv : bool — True pour exporter les données
+        fichier_csv : str — nom du fichier CSV de sortie
+    """
+
+    x = np.linspace(mini, maxi, 2000)  # domaine fréquentiel
+    y = np.zeros_like(x)
+    
+    freqs = lire_ott(fichier_ott)[0]
+    frequences = [a*0.98 for a in freqs]
+    activities = lire_ott(fichier_ott)[1]
+    intens = convertir_activite_en_intensite(frequences, activities)
+   
+    
+    for f, i in zip(freqs,intens):
+        if type_elargissement == 'lorentzien':
+            y += lorentzienne(x, f, i, lambda_)
+        else:
+            y += gaussienne(x, f, i, lambda_)
+
+    y_normalise = normalisation(y,0,1)
+
+    # Tracé
+    plt.figure(figsize=(10, 5))
+    plt.plot(x, y, color=couleur)
+    plt.title(titre)
+    plt.xlabel('Fréquence (cm$^{-1}$)')
+    plt.ylabel('Intensité (a.u.)')
+    plt.grid(True)
+    plt.show()
+
+    nom_fichier = fichier_orca[:19] + 'Broadening'
+
+    if write == True :
+        with open(nom_fichier, 'w') as f:
+            for xi, yi in zip(x, y_normalise):
+                f.write(f"{xi}\t{yi}\n")
+
+   tracer_spectre(fichier_orca, Titre, couleur, lambda_, type_elargissement, write)
